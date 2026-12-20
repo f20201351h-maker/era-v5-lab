@@ -1754,6 +1754,8 @@ def parse_args(argv=None):
             p.error("--eval-batch-tokens is required with --heldout and must be at least 1; there is no default")
     elif a.eval_batch_tokens is not None and a.eval_batch_tokens < 1:
         p.error("--eval-batch-tokens must be at least 1; there is no default")
+    if a.bf16_stochastic_rounding and a.optimizer != "hybrid_muon":
+        p.error("--bf16-stochastic-rounding requires --optimizer hybrid_muon (it rounds Muon updates only)")
     return a
 
 

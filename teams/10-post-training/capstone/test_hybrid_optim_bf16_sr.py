@@ -175,6 +175,26 @@ def test_build_optimizer_fail_closed_and_sft_g5_cli_wiring(tmp_path):
         "--out", str(tmp_path / "out"),
     ]
     ns_off = sft_g5.parse_args(req)
-    ns_on = sft_g5.parse_args([*req, "--bf16-stochastic-rounding"])
+    ns_on = sft_g5.parse_args([*req, "--optimizer", "hybrid_muon", "--bf16-stochastic-rounding"])
     assert ns_off.bf16_stochastic_rounding is False
     assert ns_on.bf16_stochastic_rounding is True
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_build_optimizer_refuses_the_flag_with_plain_adamw(dtype):
+    """The flag rounds Muon updates only: with kind='adamw' it would be recorded on and change nothing, so it is refused (fp32 and bf16 weights alike)."""
+    w = torch.nn.Parameter(torch.randn(16, 16).to(dtype))
+    with pytest.raises(ValueError, match="requires kind='hybrid_muon'"):
+        ho.build_optimizer([("proj.weight", w)], kind="adamw", bf16_stochastic_rounding=True)
+    assert ho.build_optimizer([("proj.weight", w)], kind="adamw").meta["kind"] == "adamw"      # flag off: plain AdamW as before
+
+
+def test_sft_g5_refuses_the_flag_without_hybrid_muon(tmp_path, capsys):
+    """sft_g5 defaults to --optimizer adamw: the flag alone is refused before any model is built."""
+    req = ["--adapter-config", str(tmp_path / "adapter.json"), "--train", str(tmp_path / "train.jsonl"), "--eval", str(tmp_path / "eval.jsonl"),
+           "--method", "full", "--out", str(tmp_path / "out")]
+    for extra in ([], ["--optimizer", "adamw"]):
+        with pytest.raises(SystemExit):
+            sft_g5.parse_args([*req, *extra, "--bf16-stochastic-rounding"])
+        assert "requires --optimizer hybrid_muon" in capsys.readouterr().err
+    assert sft_g5.parse_args(req).bf16_stochastic_rounding is False

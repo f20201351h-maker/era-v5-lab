@@ -359,6 +359,8 @@ def build_optimizer(
         raise ValueError("No trainable parameters passed to build_optimizer")
 
     if kind == "adamw":
+        if bf16_stochastic_rounding:      # it rounds Muon updates only; with plain AdamW it would be recorded on and do nothing
+            raise ValueError("bf16_stochastic_rounding=True requires kind='hybrid_muon' (it rounds Muon updates only)")
         main = [p for _, p in trainable if p is not marker_param]
         groups: list[dict] = []
         if main:
