@@ -222,6 +222,7 @@ def check_allowed(row: dict) -> None:
 
 # ------------------------------------------------------------------------------------------- the conversion
 CHUNK_ROWS = 32  # pairs prepared per splicer.encode_batch call (convert.py chunks SFT rows the same way)
+ROW_ERRORS = (KeyError, TypeError, IndexError, AttributeError, ValueError)   # a bad source row: skipped and counted, so a resumed run does not stop on it again
 
 
 def _prepare_pair(adapted: dict, effort: str) -> dict:
@@ -366,7 +367,12 @@ def iter_converted(set_id: str, rows: Iterable[dict], codec, *, effort: str, max
         for _i, reason, _adapted, prep in entries:
             if reason is None:
                 texts.extend(_pair_texts(prep))
-        encoded_all = _encode_texts(codec.splicer, texts) if texts else []
+        one_by_one = False
+        try:
+            encoded_all = _encode_texts(codec.splicer, texts) if texts else []
+        except ROW_ERRORS:
+            # one text of the chunk cannot be encoded: encode pair by pair below, so only that row is skipped and counted (as row by row did)
+            encoded_all, one_by_one = [], True
         pos = 0
         for i, reason, adapted, prep in entries:
             if limit is not None and st.pairs >= limit:
@@ -375,8 +381,15 @@ def iter_converted(set_id: str, rows: Iterable[dict], codec, *, effort: str, max
             if reason is not None:
                 st.skipped[reason] += 1
                 continue
-            encoded = encoded_all[pos: pos + 5]
-            pos += 5
+            if one_by_one:
+                try:
+                    encoded = _encode_texts(codec.splicer, _pair_texts(prep))
+                except ROW_ERRORS as exc:
+                    st.skipped[f"row shape: {type(exc).__name__} {str(exc)[:60]}"] += 1
+                    continue
+            else:
+                encoded = encoded_all[pos: pos + 5]
+                pos += 5
             try:
                 pair, one = _finish_pair(encoded, max_len)
                 first_user = next((m["content"] for m in adapted["prompt"] if m["role"] == "user"), "")

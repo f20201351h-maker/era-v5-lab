@@ -426,3 +426,33 @@ def test_file_spec_outside_the_lock_file_list_is_refused(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="does not list"):
         cp.main(env.args("--file-spec", "data/other.parquet", local=False))
     assert "hub_rows" not in env.touched
+
+
+# ------------------------------------------------------------------ an encoder error on one row of a batched chunk
+def _picky_encode(texts):
+    """An encoder that refuses one text, as a byte-level encoder refuses text it cannot encode as UTF-8."""
+    if any("\ud800" in t for t in texts):
+        raise ValueError("cannot encode a lone surrogate")
+    return _ctx_encode(texts)
+
+
+def _rows_with_one_bad(n, bad):
+    for i in range(n):
+        r = row(i)
+        if i == bad:
+            r = {"chosen": [U(f"question number {i}"), A("bad \ud800 text")], "rejected": [U(f"question number {i}"), A(f"bad {i}")]}
+        yield r
+
+
+@pytest.mark.parametrize("bad", [0, 5, 31, 32, 39])
+def test_an_encoder_error_on_one_row_skips_that_row_only_as_row_by_row_did(tmp_path, monkeypatch, bad):
+    """The chunk is encoded in one batch; when one of its texts cannot be encoded, the chunk falls back to pair-by-pair encoding,
+    so the bad row is skipped and counted ('row shape: ...') and every other row is kept, exactly as one-row chunks give."""
+    codec = native.NativeCodec.from_encoder(_picky_encode, MK, provenance={"dictionary_sha256": DSHA, "encoder_sha256": "e" * 64}, vocab_size=2048)
+    args = dict(effort="4k", max_len=4096, revision=REV, max_pairs=7, max_bytes=1 << 30)
+    batched = cp.convert_to_shards(SET, lambda: _rows_with_one_bad(40, bad), codec, tmp_path / "batched", **args)
+    monkeypatch.setattr(cp, "CHUNK_ROWS", 1)
+    one = cp.convert_to_shards(SET, lambda: _rows_with_one_bad(40, bad), codec, tmp_path / "one", **args)
+    assert batched["pairs"] == 39 and batched["rows_scanned"] == 40
+    assert batched["skipped"] == one["skipped"] == {"row shape: ValueError cannot encode a lone surrogate": 1}
+    assert shard_files(tmp_path / "batched") == shard_files(tmp_path / "one")
